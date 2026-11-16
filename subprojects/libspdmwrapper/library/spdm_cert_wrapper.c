@@ -44,6 +44,13 @@ libspdm_return_t spdm_cma_get_certificate(spdm_conn_t *spdm_conn,
   uint8_t cert_chain[LIBSPDM_MAX_CERT_CHAIN_SIZE];
   uint8_t index;
   size_t hash_size = 0;
+  size_t header_size = 0;
+  size_t der_size = 0;
+
+  if (spdm_conn == NULL || spdm_conn->m_spdm_context == NULL ||
+      cert_buf == NULL || cert_len == NULL || buf_len == 0) {
+    return LIBSPDM_STATUS_INVALID_PARAMETER;
+  }
 
   context = spdm_conn->m_spdm_context;
 
@@ -108,19 +115,30 @@ libspdm_return_t spdm_cma_get_certificate(spdm_conn_t *spdm_conn,
    * | Length(2) | Reserved(2) | RootHash(H) | Certificates |
    */
   hash_size = libspdm_get_hash_size(spdm_conn->m_use_hash_algo);
+  header_size = (size_t)4 + hash_size;
 
-  if (cert_buf == NULL || cert_len == NULL || buf_len == 0 ||
-      cert_chain_size > buf_len) {
-    debug_log(LOG_ERR, 
+  if (hash_size == 0 || cert_chain_size < header_size ||
+      cert_chain_size > sizeof(cert_chain)) {
+    debug_log(LOG_ERR,
+        "Error: invalid cert_chain_size %zu for header (4 + hash_size %zu)\n",
+        cert_chain_size, hash_size);
+    return LIBSPDM_STATUS_INVALID_PARAMETER;
+  }
+
+  if (cert_chain_size > buf_len) {
+    debug_log(LOG_ERR,
         "Error: cert can't fit in cert_buf! cert_buf: %p, cert_len:%p, "
-        "buf_len:%lu, cert_chain_size:%lu\n",
+        "buf_len:%zu, cert_chain_size:%zu\n",
         (void *)cert_buf, (void *)cert_len, buf_len, cert_chain_size);
     return LIBSPDM_STATUS_INVALID_PARAMETER;
   }
 
-  memcpy(cert_buf, cert_chain + 4 + hash_size, cert_chain_size - 4 - hash_size);
+  der_size = cert_chain_size - header_size;
+  if (der_size > 0) {
+    memcpy(cert_buf, cert_chain + header_size, der_size);
+  }
 
-  *cert_len = cert_chain_size - 4 - hash_size;
+  *cert_len = der_size;
 #endif /*(LIBSPDM_ENABLE_CAPABILITY_CERT_CAP && \
           LIBSPDM_ENABLE_CAPABILITY_CHAL_CAP)*/
 

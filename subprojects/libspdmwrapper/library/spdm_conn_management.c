@@ -24,7 +24,11 @@
 /* redo VERSION/CAPABILITIES/ALGORITHM cmds to reset L1/L2 */
 libspdm_return_t spdm_do_vca(spdm_conn_t *spdm_conn) {
   libspdm_return_t status;
-  int retry_cnt;
+  int retry_cnt = 0;
+
+  if (spdm_conn == NULL || spdm_conn->m_spdm_context == NULL) {
+    return LIBSPDM_STATUS_INVALID_PARAMETER;
+  }
 
   do {
     status = libspdm_init_connection(

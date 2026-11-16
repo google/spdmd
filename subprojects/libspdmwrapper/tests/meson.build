@@ -31,6 +31,7 @@ endif
 tests = [
   'transport/doe_discovery',
   'transport/mctp_transport_test',
+  'cert/spdm_cert_wrapper_test',
 ]
 
 foreach t : tests
