@@ -38,27 +38,32 @@ libspdm_return_t spdm_device_send_message_mctp(void *spdm_context,
                                                size_t request_size,
                                                const void *req,
                                                uint64_t UNUSED(timeout)) {
-  spdm_conn_t *spdm_conn = ((libspdm_context_t *)spdm_context)->conn;
+  spdm_conn_t *spdm_conn;
   struct sockaddr_mctp addr = {0};
   ssize_t rc;
-  uint8_t *ptr = (uint8_t*)req;
+  const uint8_t *ptr = (const uint8_t *)req;
+
+  if (spdm_context == NULL || req == NULL) {
+    return LIBSPDM_STATUS_INVALID_PARAMETER;
+  }
+
+  spdm_conn = ((libspdm_context_t *)spdm_context)->conn;
+  if (spdm_conn == NULL || spdm_conn->mctp_socket < 0) {
+    debug_log(LOG_ERR, "%s socket not setup correctly!\n", __func__);
+    return LIBSPDM_STATUS_INVALID_PARAMETER;
+  }
+
+  if (request_size < 1 || request_size > LIBSPDM_SENDER_BUFFER_SIZE) {
+    debug_log(LOG_ERR, "%s invalid msg size: 0x%zx!\n", __func__,
+              request_size);
+    return LIBSPDM_STATUS_INVALID_PARAMETER;
+  }
 
   addr.smctp_family = AF_MCTP;
   addr.smctp_addr.s_addr = spdm_conn->mctp_eid;
   addr.smctp_network = spdm_conn->mctp_nid;
   addr.smctp_type = MCTP_MSG_TYPE_SPDM;
   addr.smctp_tag = MCTP_TAG_OWNER;
-
-  if (spdm_conn->mctp_socket < 0) {
-    debug_log(LOG_ERR, "%s socket not setup correctly!\n", __func__);
-    return LIBSPDM_STATUS_INVALID_PARAMETER;
-  }
-
-  if (request_size > LIBSPDM_SENDER_BUFFER_SIZE) {
-    debug_log(LOG_ERR, "%s msg size bigger than buffer size :0x%x!\n", __func__,
-              request_size);
-    return LIBSPDM_STATUS_INVALID_PARAMETER;
-  }
 
   // debug_log(LOG_ERR, "%s send buf (size:%d): %x %x %x %x\n", __func__, request_size,
   // ptr[0], ptr[1], ptr[2], ptr[3]);
@@ -92,18 +97,27 @@ libspdm_return_t spdm_device_receive_message_mctp(void *spdm_context,
                                                   size_t *resp_size,
                                                   void **resp,
                                                   uint64_t timeout_us) {
-  spdm_conn_t *spdm_conn = ((libspdm_context_t *)spdm_context)->conn;
+  spdm_conn_t *spdm_conn;
   struct sockaddr_mctp addr = {0};
   socklen_t addrlen = sizeof(addr);
   uint8_t recv_buf[LIBSPDM_MAX_SPDM_MSG_SIZE];
+  size_t caller_cap;
   ssize_t length;
   int status;
   struct timeval timeout;
 
-  if (spdm_conn->mctp_socket < 0) {
+  if (spdm_context == NULL || resp_size == NULL || resp == NULL ||
+      *resp == NULL) {
+    return LIBSPDM_STATUS_INVALID_PARAMETER;
+  }
+
+  spdm_conn = ((libspdm_context_t *)spdm_context)->conn;
+  if (spdm_conn == NULL || spdm_conn->mctp_socket < 0) {
     debug_log(LOG_ERR, "%s socket not setup correctly!\n", __func__);
     return LIBSPDM_STATUS_INVALID_PARAMETER;
   }
+
+  caller_cap = *resp_size;
 
   timeout.tv_sec = timeout_us / 1000000;
   timeout.tv_usec = timeout_us % 1000000;
@@ -117,14 +131,16 @@ libspdm_return_t spdm_device_receive_message_mctp(void *spdm_context,
    * when use mctp kernel api, the payload here are raw spdm msg, there is no
    * need for a lower bound length check for mctp header and tail.
    * LIBSPDM_STATUS_BUSY_PEER will cause a retry inside libspdm for RETRY
-   * times configged in libspdm
+   * times configged in libspdm.
+   * Byte 0 of recv_buf is reserved for MCTP_MSG_TYPE_SPDM, so at most
+   * sizeof(recv_buf) - 1 payload bytes fit starting at &recv_buf[1].
    */
   length = recv(spdm_conn->mctp_socket, NULL, 0, MSG_PEEK | MSG_TRUNC);
-  if (length <= 0 || length > LIBSPDM_MAX_SPDM_MSG_SIZE) {
+  if (length <= 0 || length >= (ssize_t)sizeof(recv_buf)) {
     if (errno == EWOULDBLOCK || errno == EAGAIN)
       debug_log(LOG_ERR, "%s recv() timed out(val:%lld us)\n", __func__, timeout_us);
     else
-      debug_log(LOG_ERR, "%s recv() failed! length: 0x%x\n", __func__, length);
+      debug_log(LOG_ERR, "%s recv() failed! length: 0x%zx\n", __func__, length);
     return LIBSPDM_STATUS_BUSY_PEER;
   }
 
@@ -142,18 +158,27 @@ libspdm_return_t spdm_device_receive_message_mctp(void *spdm_context,
   // To work around the extra TYPE field, we need to right shift the pointer,
   // set the msg TYPE field and modify the size.
   recv_buf[0] = MCTP_MSG_TYPE_SPDM;
-  length = recvfrom(spdm_conn->mctp_socket, (uint8_t *)&recv_buf[1], length, MSG_TRUNC,
-                    (struct sockaddr *)&addr, &addrlen);
-  if (length <= 0 || length > LIBSPDM_MAX_SPDM_MSG_SIZE) {
+  length = recvfrom(spdm_conn->mctp_socket, (uint8_t *)&recv_buf[1],
+                    (size_t)length, MSG_TRUNC, (struct sockaddr *)&addr,
+                    &addrlen);
+  if (length <= 0 || length >= (ssize_t)sizeof(recv_buf)) {
     if (errno == EWOULDBLOCK || errno == EAGAIN)
       debug_log(LOG_ERR, "%s recvfrom() timed out\n", __func__);
     else
-      debug_log(LOG_ERR, "%s recvfrom() failed! length: 0x%x\n", __func__, length);
+      debug_log(LOG_ERR, "%s recvfrom() failed! length: 0x%zx\n", __func__, length);
     return LIBSPDM_STATUS_BUSY_PEER;
   }
 
   // Add one byte due to the msg TYPE field.
-  *resp_size = length + 1;
+  if ((size_t)length + 1 > caller_cap) {
+    debug_log(LOG_ERR,
+              "%s response (%zu bytes) exceeds caller buffer (%zu bytes)!\n",
+              __func__, (size_t)length + 1, caller_cap);
+    *resp_size = (size_t)length + 1;
+    return LIBSPDM_STATUS_BUFFER_FULL;
+  }
+
+  *resp_size = (size_t)length + 1;
   copy_mem(*resp, recv_buf, *resp_size);
 
   return LIBSPDM_STATUS_SUCCESS;

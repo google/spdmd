@@ -81,7 +81,7 @@ libspdm_return_t doe_discovery_loopback(spdm_conn_t* spdm_conn) {
       },
   };
 
-  if (spdm_conn->m_use_transport_layer == SOCKET_TRANSPORT_TYPE_PCI_DOE) {
+  if (spdm_conn->m_use_transport_layer == TRANSPORT_TYPE_PCI_DOE) {
     bdf_parsed = parse_pcie_doe_bdf(spdm_conn);
     if (!bdf_parsed) return LIBSPDM_STATUS_INVALID_PARAMETER;
 

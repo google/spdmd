@@ -13,16 +13,32 @@ if not gtest_dep.found() or not gmock_dep.found()
 endif
 
 
+fs = import('fs')
+test_support_srcs = []
+test_include_dirs = [ libspdmwrapper_incdir ]
+if fs.is_file('../../../third_party/debuglib/debuglib.c')
+  test_support_srcs = files(
+    '../../../third_party/debuglib/debuglib.c',
+    '../../../third_party/debuglib/libspdm_com_support.c',
+    '../../../third_party/spdm_device_secret_lib_sample/lib.c',
+  )
+  test_include_dirs += include_directories(
+    '../../../third_party',
+    '../../../third_party/spdm_device_secret_lib_sample',
+  )
+endif
+
 tests = [
   'transport/doe_discovery',
+  'transport/mctp_transport_test',
+  'cert/spdm_cert_wrapper_test',
 ]
 
-test_include_dirs = [ libspdmwrapper_incdir ]
-
 foreach t : tests
-  test(t, executable(t.underscorify(), t + '.cpp',
+  test(t, executable(t.underscorify(), [t + '.cpp', test_support_srcs],
                      implicit_include_directories: false,
                      include_directories: test_include_dirs,
+                     c_args: ['-Wno-sign-compare', '-Wno-unused-parameter'],
                      dependencies: [
                          libspdmwrapper_dep,
                          libspdmwrapper_ext_dep,
