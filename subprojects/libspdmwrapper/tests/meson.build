@@ -30,15 +30,26 @@ endif
 
 tests = [
   'transport/doe_discovery',
+  'transport/doe_recv_bounds_test',
   'transport/mctp_transport_test',
   'cert/spdm_cert_wrapper_test',
 ]
+
+# doe_recv_bounds_test serves the library's PCI config space accesses from a
+# fake DOE device, by wrapping the calls the DOE transport makes.
+test_link_args = {
+  'transport/doe_recv_bounds_test': [
+    '-Wl,--wrap=pread', '-Wl,--wrap=pread64',
+    '-Wl,--wrap=pwrite', '-Wl,--wrap=pwrite64',
+  ],
+}
 
 foreach t : tests
   test(t, executable(t.underscorify(), [t + '.cpp', test_support_srcs],
                      implicit_include_directories: false,
                      include_directories: test_include_dirs,
                      c_args: ['-Wno-sign-compare', '-Wno-unused-parameter'],
+                     link_args: test_link_args.get(t, []),
                      dependencies: [
                          libspdmwrapper_dep,
                          libspdmwrapper_ext_dep,

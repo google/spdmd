@@ -113,6 +113,8 @@ libspdm_return_t doe_discovery_loopback(spdm_conn_t* spdm_conn) {
             debug_log(LOG_ERR, "spdm_device_send_message error, ret:0x%x\n", ret);
 	        break;
           }
+          // resp_size is IN/OUT, so set the capacity before every call.
+          resp_size = sizeof(doe_resp);
           ret = spdm_device_receive_message_doe(spdm_conn->m_spdm_context, &resp_size,
                                           &doe_resp_ptr, 0);
           if (LIBSPDM_STATUS_IS_ERROR(ret)) {
@@ -185,6 +187,7 @@ libspdm_return_t doe_loopback_test(spdm_conn_t* spdm_conn) {
     return ret;
   }
 
+  resp_size = sizeof(doe_resp);
   ret = spdm_device_receive_message_doe(spdm_conn->m_spdm_context, &resp_size,
                                   &doe_resp_ptr, 0);
   if (LIBSPDM_STATUS_IS_ERROR(ret)) {

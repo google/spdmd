@@ -52,6 +52,51 @@ libspdm_return_t avy_pci_config_read_dw(spdm_conn_t *spdm_conn, uint64_t addr,
 
 #define SLEEP_TIME                  1000 /* usleep 1000 us */
 #define MAX_DOE_STATUS_RETRY        6
+#define MAX_DOE_ABORT_RETRY         10
+
+/* A DOE data object starts with a 2 DW header. */
+#define PCIE_DOE_HEADER_LEN_DW \
+  (sizeof(PCI_DOE_DATA_OBJECT_HEADER) / sizeof(uint32_t))
+
+/**
+ * Abort the DOE mailbox and wait for it to settle.
+ *
+ * A response that is abandoned midway stays queued on the device, where the
+ * next exchange would read it as the start of its own response. Aborting
+ * discards it.
+ */
+static void doe_mailbox_abort(spdm_conn_t *spdm_conn) {
+  libspdm_return_t pci_res;
+  uint32_t doe_status = 0;
+  int count;
+
+  pci_res = avy_pci_config_write_dw(
+      spdm_conn, spdm_conn->m_doe_base_addr + PCIE_DOE_CTRL,
+      PCIE_DOE_CTRL_ABORT);
+  if (LIBSPDM_STATUS_IS_ERROR(pci_res)) {
+    debug_log(LOG_ERR, "Set ABORT bit fail with 0x%x\n", pci_res);
+    return;
+  }
+
+  /* Busy and Error must clear before the mailbox can be used again. */
+  for (count = 0; count < MAX_DOE_ABORT_RETRY; count++) {
+    pci_res = avy_pci_config_read_dw(
+        spdm_conn, spdm_conn->m_doe_base_addr + PCIE_DOE_STATUS, &doe_status);
+    if (LIBSPDM_STATUS_IS_ERROR(pci_res)) {
+      debug_log(LOG_ERR, "read DOE STATUS after abort fail! status: 0x%x\n",
+        pci_res);
+      return;
+    }
+
+    if (!(doe_status & (PCIE_DOE_STATUS_BUSY | PCIE_DOE_STATUS_ERR))) return;
+
+    usleep(SLEEP_TIME);
+  }
+
+  debug_log(LOG_ERR, "DOE mailbox not idle after abort! doe_status: 0x%x\n",
+    doe_status);
+}
+
 libspdm_return_t spdm_device_send_message_doe(void *spdm_context,
                                               size_t request_size,
                                               const void *req,
@@ -108,11 +153,33 @@ libspdm_return_t spdm_device_send_message_doe(void *spdm_context,
 libspdm_return_t spdm_device_receive_message_doe(void *spdm_context,
                                                  size_t *resp_size, void **resp,
                                                  uint64_t UNUSED(timeout)) {
-  spdm_conn_t *spdm_conn = ((libspdm_context_t *)spdm_context)->conn;
+  spdm_conn_t *spdm_conn;
   libspdm_return_t pci_res;
   uint32_t recv_buf[LIBSPDM_MAX_SPDM_MSG_SIZE];
   uint32_t recv_buf_cnt = 0, doe_status = 0;
+  size_t max_resp_dw;
   int count;
+
+  if (spdm_context == NULL || resp_size == NULL || resp == NULL ||
+      *resp == NULL) {
+    return LIBSPDM_STATUS_INVALID_PARAMETER;
+  }
+
+  spdm_conn = ((libspdm_context_t *)spdm_context)->conn;
+  if (spdm_conn == NULL) return LIBSPDM_STATUS_INVALID_PARAMETER;
+
+  /**
+   * resp_size is IN/OUT: on input it holds the capacity of *resp. The device
+   * decides how much data it returns, so never read more DWs than fit in both
+   * the caller's buffer and recv_buf.
+   */
+  max_resp_dw = *resp_size / sizeof(uint32_t);
+  if (max_resp_dw > sizeof(recv_buf) / sizeof(recv_buf[0]))
+    max_resp_dw = sizeof(recv_buf) / sizeof(recv_buf[0]);
+  if (max_resp_dw < PCIE_DOE_HEADER_LEN_DW) {
+    debug_log(LOG_ERR, "Response buffer too small: %zu bytes!\n", *resp_size);
+    return LIBSPDM_STATUS_BUFFER_TOO_SMALL;
+  }
 
   count = 0;
   do {
@@ -133,6 +200,13 @@ libspdm_return_t spdm_device_receive_message_doe(void *spdm_context,
          (doe_status & PCIE_DOE_STATUS_BUSY));
 
   while (doe_status & PCIE_DOE_STATUS_DO_RDY) {
+    if (recv_buf_cnt >= max_resp_dw) {
+      debug_log(LOG_ERR, "DOE response exceeds the %zu DW receive buffer!\n",
+        max_resp_dw);
+      doe_mailbox_abort(spdm_conn);
+      return LIBSPDM_STATUS_BUFFER_FULL;
+    }
+
     pci_res = avy_pci_config_read_dw(
         spdm_conn, spdm_conn->m_doe_base_addr + PCIE_DOE_RD_DATA_MBOX,
         recv_buf + recv_buf_cnt);
@@ -158,8 +232,9 @@ libspdm_return_t spdm_device_receive_message_doe(void *spdm_context,
     }
   }
 
-  *resp_size = recv_buf_cnt * 4;
-  copy_mem(*resp, recv_buf, *resp_size);
+  /* recv_buf_cnt <= max_resp_dw, so this fits both recv_buf and *resp. */
+  *resp_size = (size_t)recv_buf_cnt * sizeof(uint32_t);
+  copy_mem(*resp, recv_buf, (uint32_t)*resp_size);
 
   return LIBSPDM_STATUS_SUCCESS;
 }
@@ -302,6 +377,8 @@ libspdm_return_t set_up_spdm_connection_for_doe(spdm_conn_t *spdm_conn) {
             break;
           }
 
+          /* resp_size is IN/OUT, so set the capacity before every call. */
+          resp_size = sizeof(doe_resp);
           ret = spdm_device_receive_message_doe(spdm_conn->m_spdm_context, &resp_size,
                                           &doe_resp_ptr, 0);
           if (LIBSPDM_STATUS_IS_ERROR(ret)) {
